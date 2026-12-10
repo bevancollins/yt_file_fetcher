@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import { Bot, InputFile } from 'grammy';
-import { mkdir, unlink } from 'node:fs/promises';
+import { mkdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createReadStream } from 'node:fs';
+import { Transform } from 'node:stream';
 import { YtDlp } from 'ytdlp-nodejs';
 
 const downloads_directory = join(process.cwd(), 'downloads');
@@ -35,7 +37,9 @@ bot.on('message:text', async (ctx) => {
     return;
   }
 
-  await ctx.reply('Downloading your audio. This may take a little while...');
+  const status_message = await ctx.reply('processing...');
+
+  let last_percentage = -1;
 
   try {
     const result_ = await ytdlp
@@ -46,6 +50,21 @@ bot.on('message:text', async (ctx) => {
       .embedMetadata()
       .embedThumbnail()
       .output(downloads_directory)
+      .on('progress', (progress) => {
+          const percentage = Math.floor(progress.percentage / 5) * 5;
+
+          // Only update when another 5% has been downloaded.
+          if (percentage === last_percentage)
+            return;
+
+          last_percentage = percentage;
+
+          void ctx.api.editMessageText(
+            ctx.chat.id,
+            status_message.message_id,
+            `downloading video... ${percentage}%`
+          ).catch(() => {});
+        })
       .run();
 
     const file_path = result_.filePaths[0];
@@ -53,13 +72,48 @@ bot.on('message:text', async (ctx) => {
     if (!file_path)
       throw new Error('yt-dlp did not return an output filename');
 
+    const file_size = (await stat(file_path)).size;
+    let uploaded_bytes = 0;
+    last_percentage = -1;
+
+    const progress_stream = new Transform({
+      transform(chunk, encoding, callback) {
+        uploaded_bytes += chunk.length;
+
+        const percentage = Math.floor(uploaded_bytes / file_size * 20) * 5;
+
+        // Only update when another 5% has been downloaded.
+        if (percentage === last_percentage)
+          return;
+
+        void ctx.api.editMessageText(
+          ctx.chat.id,
+          status_message.message_id,
+          `uploading audio... ${percentage}%`
+        ).catch(() => {});
+
+        callback(null, chunk);
+      }
+    });
+
     try {
-      await ctx.replyWithAudio(new InputFile(file_path));
+      const file_stream = createReadStream(file_path);
+
+      file_stream.pipe(progress_stream);
+
+      await ctx.replyWithAudio(new InputFile(progress_stream, 'audio.mp3'));
     } finally {
       void unlink(file_path).catch(() => {});
     }
+
+    void ctx.api.editMessageText(
+      ctx.chat.id,
+      status_message.message_id,
+      'done'
+    ).catch(() => {});
+
   } catch (error) {
-    console.error('Download failed:', error);
+    console.error('failed:', error);
     await ctx.reply('Sorry, I could not download that video.');
   }
 });
