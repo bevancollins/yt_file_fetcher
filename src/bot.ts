@@ -38,11 +38,16 @@ bot.on('message:text', async (ctx) => {
   }
 
   const status_message = await ctx.reply('processing...');
+  let status_update = (text: string) => {
+    void ctx.api.editMessageText(
+        ctx.chat.id, status_message.message_id, text
+      ).catch(() => {});
+    };
 
   let last_percentage = -1;
 
   try {
-    const result_ = await ytdlp
+    const result = await ytdlp
       .download(message)
       .extractAudio()
       .audioFormat('mp3')
@@ -50,24 +55,25 @@ bot.on('message:text', async (ctx) => {
       .embedMetadata()
       .embedThumbnail()
       .output(downloads_directory)
-      .on('progress', (progress) => {
+      .on('start', () => {
+          status_update('downloading video...');
+        })
+      .on('progress', (progress: VideoProgress) => {
           const percentage = Math.floor(progress.percentage / 5) * 5;
 
           // Only update when another 5% has been downloaded.
-          if (percentage === last_percentage)
-            return;
+          if (percentage !== last_percentage) {
+            last_percentage = percentage;
 
-          last_percentage = percentage;
-
-          void ctx.api.editMessageText(
-            ctx.chat.id,
-            status_message.message_id,
-            `downloading video... ${percentage}%`
-          ).catch(() => {});
+            status_update(`downloading video... ${percentage}%`);
+          }
+        })
+      .on('end', () => {
+          status_update('downloading video... 100%');
         })
       .run();
 
-    const file_path = result_.filePaths[0];
+    const file_path = result.filePaths[0];
 
     if (!file_path)
       throw new Error('yt-dlp did not return an output filename');
@@ -80,17 +86,13 @@ bot.on('message:text', async (ctx) => {
       transform(chunk, encoding, callback) {
         uploaded_bytes += chunk.length;
 
-        const percentage = Math.floor(uploaded_bytes / file_size * 20) * 5;
-
         // Only update when another 5% has been downloaded.
-        if (percentage === last_percentage)
-          return;
+        const percentage = Math.floor(uploaded_bytes / file_size * 20) * 5;
+        if (percentage !== last_percentage) {
+          status_update(`uploading audio... ${percentage}%`);
 
-        void ctx.api.editMessageText(
-          ctx.chat.id,
-          status_message.message_id,
-          `uploading audio... ${percentage}%`
-        ).catch(() => {});
+          last_percentage = percentage;
+        }
 
         callback(null, chunk);
       }
@@ -106,11 +108,7 @@ bot.on('message:text', async (ctx) => {
       void unlink(file_path).catch(() => {});
     }
 
-    void ctx.api.editMessageText(
-      ctx.chat.id,
-      status_message.message_id,
-      'done'
-    ).catch(() => {});
+    status_update('done');
 
   } catch (error) {
     console.error('failed:', error);
