@@ -4,7 +4,7 @@ import { mkdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createReadStream } from 'node:fs';
 import { Transform } from 'node:stream';
-import { YtDlp } from 'ytdlp-nodejs';
+import { YtDlp, type VideoProgress } from 'ytdlp-nodejs';
 
 const downloads_directory = join(process.cwd(), 'downloads');
 await mkdir(downloads_directory, { recursive: true });
@@ -59,16 +59,18 @@ bot.on('message:text', async (ctx) => {
           status_update('downloading video...');
         })
       .on('progress', (progress: VideoProgress) => {
-          const percentage = Math.floor(progress.percentage / 5) * 5;
+          if (progress.percentage) {
+            const percentage = Math.floor(progress.percentage / 5) * 5;
 
-          // Only update when another 5% has been downloaded.
-          if (percentage !== last_percentage) {
-            last_percentage = percentage;
+            // Only update when another 5% has been downloaded.
+            if (percentage !== last_percentage) {
+              last_percentage = percentage;
 
-            status_update(`downloading video... ${percentage}%`);
+              status_update(`downloading video... ${percentage}%`);
+            }
           }
         })
-      .on('end', () => {
+      .on('finish', () => {
           status_update('downloading video... 100%');
         })
       .run();
@@ -103,7 +105,7 @@ bot.on('message:text', async (ctx) => {
 
       file_stream.pipe(progress_stream);
 
-      await ctx.replyWithAudio(new InputFile(progress_stream, 'audio.mp3'));
+      await ctx.replyWithAudio(new InputFile(progress_stream));
     } finally {
       void unlink(file_path).catch(() => {});
     }
